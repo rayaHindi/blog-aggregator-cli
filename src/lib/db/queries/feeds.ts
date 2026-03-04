@@ -2,7 +2,7 @@ import { db } from ".."; // your drizzle instance
 import { feeds,users } from "../schema";
 import type { Feed } from "../schema";
 import type { User } from "../schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql} from "drizzle-orm";
 import { feedFollows } from "../schema";
 
 export async function createFeed( name: string, url: string, userId: string) {
@@ -94,4 +94,21 @@ export async function deleteFeedFollowByUserAndUrl( userId: string,  url: string
         eq(feedFollows.feedId, feed[0].id)
       )
     );
+}
+export async function markFeedFetched(feedId: string) {
+  await db.update(feeds).set({
+      lastFetchedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(feeds.id, feedId));
+}
+
+export async function getNextFeedToFetch() {
+  const result = await db
+    .select()
+    .from(feeds)
+    .orderBy(sql`last_fetched_at ASC NULLS FIRST`)
+    .limit(1);
+
+  return result[0];
 }

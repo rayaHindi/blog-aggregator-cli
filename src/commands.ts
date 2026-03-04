@@ -8,7 +8,8 @@ import { createFeed } from "./lib/db/queries/feeds";
 import { getUserByName } from "./lib/db/queries/users";
 import { printFeed } from "./lib/db/queries/feeds";
 import { getFeedsWithUsers, createFeedFollow,getFeedByUrl, getFeedFollowsForUser } from "./lib/db/queries/feeds";
-import { deleteFeedFollowByUserAndUrl } from "./lib/db/queries/feeds";
+import { deleteFeedFollowByUserAndUrl,markFeedFetched,getNextFeedToFetch } from "./lib/db/queries/feeds";
+import { createPost } from "./lib/db/queries/posts";
 
 export type CommandHandler = (cmdName: string, ...args: string[]) => Promise<void>;
 
@@ -87,8 +88,27 @@ export async function handlerUsers( cmdName: string, ...args: string[]): Promise
   }
 }
 export async function handlerAgg( cmdName: string , ...args: string[]): Promise<void> {
-  const feed = await fetchFeed("https://www.wagslane.dev/index.xml");
-  console.log(JSON.stringify(feed, null, 2));
+  if (args.length !== 1) {
+    throw new Error("time duration argument missing");
+  }
+
+  const timeBetweenRequests = parseDuration(args[0]);
+
+  console.log(`Collecting feeds every ${args[0]}`);
+
+  await scrapeFeeds();
+
+  const interval = setInterval(() => {
+    scrapeFeeds().catch(console.error);
+  }, timeBetweenRequests);
+
+  await new Promise<void>((resolve) => {
+    process.on("SIGINT", () => {
+      console.log("Shutting down feed aggregator...");
+      clearInterval(interval);
+      resolve();
+    });
+  });
 }
 
 
@@ -163,4 +183,49 @@ export async function handlerUnfollow( cmdName: string,user: User,  ...args: str
   await deleteFeedFollowByUserAndUrl(user.id, url);
 
   console.log("Unfollowed:", url);
+}
+
+export async function scrapeFeeds() { 
+  const feed = await getNextFeedToFetch();
+  if (!feed) return;
+
+  console.log(`Fetching ${feed.name}...`);
+
+  await markFeedFetched(feed.id);
+
+  const rss = await fetchFeed(feed.url);
+
+  for (const item of rss.channel.item) {
+  await createPost({
+    title: item.title ?? "No title",
+    url: item.link,
+    description: item.description ?? null,
+    publishedAt: item.pubDate ? new Date(item.pubDate) : null,
+    feedId: feed.id,
+  });
+}
+}
+function parseDuration(durationStr: string): number {
+  const regex = /^(\d+)(ms|s|m|h)$/;
+  const match = durationStr.match(regex);
+
+  if (!match) {
+    throw new Error("Invalid duration format");
+  }
+
+  const value = parseInt(match[1]);
+  const unit = match[2];
+
+  switch (unit) {
+    case "ms":
+      return value;
+    case "s":
+      return value * 1000;
+    case "m":
+      return value * 60 * 1000;
+    case "h":
+      return value * 60 * 60 * 1000;
+    default:
+      throw new Error("Invalid time unit");
+  }
 }
